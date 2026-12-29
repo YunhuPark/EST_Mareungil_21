@@ -1,5 +1,7 @@
 from typing import Any, Optional
 
+from contracts.sensor_values import sensor_coordinates, sensor_probability
+
 from services.route.interface import (
     RouteProvider, RouteRequest, RoutePoint, DestinationPoint,
     target_for, not_required
@@ -31,13 +33,12 @@ class DesignatedPointRouteProvider(RouteProvider):
         # 3. 유효 센서 필터링
         valid_sensors = []
         for s in self.sensors:
-            try:
-                lat = float(s["location"]["lat"])
-                lon = float(s["location"]["lon"])
-                p = float(s["horizons"]["30"]["high_level_p"])
-                valid_sensors.append({"lat": lat, "lon": lon, "risk": p})
-            except (KeyError, TypeError, ValueError):
+            coordinates = sensor_coordinates(s)
+            p = sensor_probability(s, 30)
+            if coordinates is None or p is None:
                 continue
+            lat, lon = coordinates
+            valid_sensors.append({"lat": lat, "lon": lon, "risk": p})
 
         # 유효 센서가 하나도 없으면 DATA_UNAVAILABLE 반환
         if not valid_sensors and request.primary_action == Action.EVACUATE:

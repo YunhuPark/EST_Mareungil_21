@@ -89,8 +89,16 @@ cd mareungil
 
 화면에 **위험 등급 · 현재 위치 · 권고 행동 · 재생 시각 · 119 버튼 · 면책 문구**가 보이면 성공이다.
 
-> 지금 응답은 전부 **픽스처 기반**이다. 예측·판단·경로 엔진이 아직 붙지 않았고,
-> 화면과 API 응답(`source_kind`)이 그 사실을 표시한다.
+> 예측값은 **과거 기록에서 미리 계산한 모델 출력 픽스처**를 재생한다. 판단 엔진은
+> API 요청 시 실행되며, 경로는 `DS-S1`·`DS-S4`·`DS-S6`에서 실제 경로 엔진을,
+> `DS-S7`·`DS-S8`에서는 시설 상태 시연용 픽스처를 사용한다. `source_kind`가 이 차이를 표시한다.
+> `DS-S4`는 고립 신고라 경로 엔진을 호출해도 후보 비교 없이 종료한다.
+> 실제 센서 장비 연결이나 현재 상황의 현장 검증을 뜻하지 않는다.
+
+센서 좌표·확률은 `contracts/sensor_values.py`의 같은 검증을 지역 집계와 후보 비교에서
+공유한다. 유한한 위경도 범위와 0~1 확률만 사용하며, 문자열·불리언·NaN·Infinity를
+관측값으로 바꾸지 않는다. 유효 확률이 없으면 지역 위험은 `null`, 후보 비교에 쓸 센서가
+없으면 기존 `EVACUATE` 경로 상태는 `DATA_UNAVAILABLE`이다. 기존 행동·임계 정책은 유지한다.
 
 ### 3. 배포 (Deployment)
 
@@ -291,13 +299,14 @@ contracts/            계약 — 아무것도 import 하지 않는다
 │  ├─ official/       공식 경보·통제 픽스처
 │  └─ invalid/        반드시 거부되어야 하는 조합
 ├─ destinations.json  지정 지점 목록 (초안)
+├─ sensor_values.py   센서 좌표·확률의 공통 값 검증
 └─ validate.py        픽스처 일괄 검증
 
 services/
 ├─ decision/          판단 엔진 ② — 순수 함수만. I/O 없음
 │  ├─ enums.py        공용 enum Python 사본
 │  └─ postprocess.py  확정된 경로 후처리 1건
-└─ route/             경로 엔진 ③ — 인터페이스 + STUB
+└─ route/             경로 엔진 ③ — 후보 비교 + 시연용 픽스처 provider
 
 api/                  통합 API. 세 계약을 묶어 AssessResponse 하나를 제공
 web/                  모바일 단일 화면 (Vite + React + TS + Leaflet)
