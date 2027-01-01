@@ -30,6 +30,8 @@ import math
 from dataclasses import dataclass
 from pathlib import Path
 
+from contracts.sensor_values import sensor_coordinates, sensor_probability
+
 #: TH-03. 센서 단위 고수위 임계. val 사건에서 오경보 예산 0.05 로 튜닝한 값이며
 #: 이 모듈이 정한 것이 아니다. 근거 표기는 model.threshold_basis 가 들고 있다.
 SENSOR_THRESHOLD = 0.33
@@ -78,20 +80,20 @@ def haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     dphi = math.radians(lat2 - lat1)
     dlam = math.radians(lon2 - lon1)
     a = math.sin(dphi / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dlam / 2) ** 2
-    return 2 * radius * math.asin(math.sqrt(a))
+    return 2 * radius * math.asin(math.sqrt(max(0.0, min(1.0, a))))
 
 
 def in_scope(sensor: dict, scope: dict) -> bool:
-    """좌표가 없는 센서는 범위 안이라고 말할 수 없으므로 False 다.
+    """좌표가 없거나 유한한 위경도 범위를 벗어나면 False 다.
 
     `23-0007` 이 이 경우다(`quality: UNMATCHED`). 분모에서 빼고 그 사실을 센다 —
     조용히 포함시키면 위치를 모르는 센서가 지역 등급을 흔든다.
     """
-    loc = sensor.get("location") or {}
-    lat, lon = loc.get("lat"), loc.get("lon")
-    if lat is None or lon is None:
+    coordinates = sensor_coordinates(sensor)
+    if coordinates is None:
         return False
-    return haversine_m(scope["lat"], scope["lon"], float(lat), float(lon)) <= scope["radius_m"]
+    lat, lon = coordinates
+    return haversine_m(scope["lat"], scope["lon"], lat, lon) <= scope["radius_m"]
 
 
 def compute(sensors: list[dict], scope: dict | None = None) -> dict:
@@ -101,24 +103,21 @@ def compute(sensors: list[dict], scope: dict | None = None) -> dict:
         `district` · `score`(DEPRECATED 별칭) · `risk_probability` ·
         `ai_risk_level` · `basis` 를 담은 dict.
 
-        범위 안에 확률을 가진 센서가 하나도 없으면 `risk_probability` 와
+        범위 안에 유효한 0~1 확률을 가진 센서가 하나도 없으면 `risk_probability` 와
         `ai_risk_level` 은 `None` 이다. **0.0 으로 채우지 않는다** — "위험이 없다"와
         "판단할 근거가 없다"는 다른 상태다.
     """
     scope = scope or load_scope()
-    key = str(HORIZON_MIN)
-
     inside, no_coord = [], 0
     for sensor in sensors:
-        prob = (sensor.get("horizons") or {}).get(key, {}).get("high_level_p")
+        prob = sensor_probability(sensor, HORIZON_MIN)
         if prob is None:
             continue
-        loc = sensor.get("location") or {}
-        if loc.get("lat") is None or loc.get("lon") is None:
+        if sensor_coordinates(sensor) is None:
             no_coord += 1
             continue
         if in_scope(sensor, scope):
-            inside.append(float(prob))
+            inside.append(prob)
 
     label = f"{scope['label']} 반경 {int(scope['radius_m'])}m"
 
@@ -168,7 +167,7 @@ def annotate(sensors: list[dict], scope: dict | None = None) -> list[dict]:
       `in_scope()` 와 같은 규칙이며, 위치를 모르는 센서는 지도에 찍을 자리가
       없다(`23-0007` 이 이 경우다).
     - `exceeds_sensor_threshold`: t+`HORIZON_MIN` 고수위 확률이 TH-03 이상인가.
-      확률이 없으면 `None` 이다. **False 로 채우지 않는다** — "임계 미만"과
+      확률이 없거나 잘못된 값이면 `None` 이다. **False 로 채우지 않는다** — "임계 미만"과
       "판단할 값이 없다"는 다른 상태이고, `compute()` 도 후자를 분모에서 뺀다.
 
     그래서 다음이 성립한다. `tests/test_area_risk.py` 가 이걸 지킨다:
@@ -180,18 +179,19 @@ def annotate(sensors: list[dict], scope: dict | None = None) -> list[dict]:
     가능하기 때문이다. 그런 센서를 `in_area_scope` 만 보고 "안전"으로 그리면
     없는 판단을 지어내게 된다 — 화면은 그것을 판단 불가로 구분해 표시한다.
 
-    입력 dict 를 건드리지 않고 사본을 낸다. 같은 입력이면 같은 출력이다(N-04).
+    입력 dict 를 건드리지 않고 사본을 낸다. 객체가 아닌 항목은 제외한다.
+    같은 입력이면 같은 출력이다(N-04).
     """
     scope = scope or load_scope()
-    key = str(HORIZON_MIN)
-
     marked: list[dict] = []
     for sensor in sensors:
-        prob = (sensor.get("horizons") or {}).get(key, {}).get("high_level_p")
+        if not isinstance(sensor, dict):
+            continue
+        prob = sensor_probability(sensor, HORIZON_MIN)
         copy = dict(sensor)
         copy["in_area_scope"] = in_scope(sensor, scope)
         copy["exceeds_sensor_threshold"] = (
-            None if prob is None else float(prob) >= SENSOR_THRESHOLD
+            None if prob is None else prob >= SENSOR_THRESHOLD
         )
         marked.append(copy)
     return marked
